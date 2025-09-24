@@ -1,0 +1,397 @@
+public static function getSEO_Catalog($code = null, $sectionId = false)
+    {
+        global $APPLICATION;
+        if ($code == null) {
+            $code = $APPLICATION->getCurPage();
+        }
+
+        $arUrlMatches = [];
+        if (strpos($code, '-or-') !== false) {
+            preg_match('/\/filter(\/.*-or-.*\/)/', $code, $arUrlMatches);
+        }
+
+        $cacheId = $sectionId ? ($code.'_'.$sectionId) : $code;
+        $cacheTtl = 14400; // кэш на 4 часа
+
+        $cache = \Bitrix\Main\Application::getInstance()->getManagedCache();
+
+        if ($cache->read($cacheTtl, $cacheId)) {
+            $result = $cache->get($cacheId);
+        }
+        else {
+            $IBLOCK_ID = self::getIblockIdByCode('seoforsections');
+
+            Loader::IncludeModule('iblock');
+
+            $result['isset'] = false;
+            $result['descr_top'] = '';
+            $result['descr_bottom'] = '';
+            $result['filter_link_top'] = [];
+
+            $arSelect = array(
+                "ID",
+                "NAME",
+                "PREVIEW_TEXT",
+                "DETAIL_TEXT",
+            );
+            $arFilter = array(
+                "IBLOCK_ID" => $IBLOCK_ID,
+                "ACTIVE" => "Y",
+                "CODE" => $code,
+            );
+            $res = \CIBlockElement::GetList(array(), $arFilter, false, array("nPageSize" => 1), $arSelect);
+            if ($ob = $res->Fetch()) {
+                $result['isset'] = true;
+                $result['descr_top'] = $ob['PREVIEW_TEXT'];
+                $result['descr_bottom'] = $ob['DETAIL_TEXT'];
+
+                $ipropValues = new \Bitrix\Iblock\InheritedProperty\ElementValues($IBLOCK_ID, $ob['ID']);
+                $IPROPERTY = $ipropValues->getValues();
+
+                $prop[$ob['ID']] = [];
+
+                \CIBlockElement::GetPropertyValuesArray($prop, $IBLOCK_ID, [], ['CODE' => ['FILTER_LINK_TOP']]);
+
+                foreach ($prop[$ob['ID']]['FILTER_LINK_TOP']['VALUE'] as $key => $val) {
+                    $result['filter_link_top'][] = [
+                        'link' => $prop[$ob['ID']]['FILTER_LINK_TOP']['DESCRIPTION'][$key],
+                        'name' => $val,
+                    ];
+                }
+
+                if (empty($result['descr_top'])) {
+                    $result['descr_top'] = \CIBlockSection::GetByID($sectionId)->getNext()["DESCRIPTION"];
+                }
+
+                $result = array_merge($result, $IPROPERTY);
+            }
+            elseif (!empty($arUrlMatches) && !empty($arUrlMatches[1])){
+
+                    $filterProps = explode('/', $arUrlMatches[1]);
+                    $arGetProps = [];
+                    if (!empty($filterProps)) {
+                        foreach ($filterProps as $filterProp) {
+                            if (empty($filterProp)) {
+                                continue;
+                            }
+                            $propName = substr($filterProp, 0, strpos($filterProp, '-'));
+                            if (empty($propName)) {
+                                continue;
+                            }
+                            $propNameUpper = strtoupper($propName);
+                            if (!isset($arGetProps[$propNameUpper])) {
+                                $arGetProps[$propNameUpper] = [];
+                            }
+                            if (!str_contains($filterProp, '-or-')) {
+                                if (str_contains($filterProp, '-from-')) {
+                                    if (str_contains($filterProp, '-to-')) {
+                                        $fromPos = strpos($filterProp, '-from-') + 6;
+                                        $arGetProps[$propNameUpper][] = 'от '.substr(
+                                                $filterProp,
+                                                $fromPos,
+                                                strpos($filterProp, '-to-') - $fromPos
+                                            );
+                                        $arGetProps[$propNameUpper][] = 'до '.substr(
+                                                $filterProp,
+                                                strpos($filterProp, '-to-') + 4
+                                            );
+                                    } else {
+                                        $arGetProps[$propNameUpper][] = 'от '.substr(
+                                                $filterProp,
+                                                strpos($filterProp, '-from-') + 6
+                                            );
+                                    }
+                                } elseif (str_contains($filterProp, '-is-')) {
+                                    $arGetProps[$propNameUpper][] = substr(
+                                        $filterProp,
+                                        strpos($filterProp, '-is-') + 4
+                                    );
+                                }
+                                continue;
+                            }
+
+                            $values = substr($filterProp, strlen($propName) + 4);
+                            if (empty($values)) {
+                                unset($arGetProps[$propNameUpper]);
+                                continue;
+                            }
+                            $values = explode('-or-', $values);
+                            if (empty($values)) {
+                                unset($arGetProps[$propNameUpper]);
+                                continue;
+                            }
+                            $arGetProps[$propNameUpper] = array_merge($arGetProps[$propNameUpper], $values);
+                        }
+                        unset($filterProp, $propName, $propNameUpper, $values);
+                    }
+
+                    if (!empty($arGetProps)) {
+                        $result['isset'] = true;
+
+                        $pageH1 = '';
+
+                        if ($sectionId) {
+                            $arSection = \Bitrix\Iblock\SectionTable::getRow([
+                                'filter' => ['IBLOCK_ID' => \IBLOCK_CATALOG, 'ID' => $sectionId],
+                                'select' => ['NAME'],
+                            ]);
+                            if ($arSection) {
+                                $pageH1 = $arSection['NAME'];
+                            }
+                        }
+
+                        if (!empty($pageH1)) {
+                            foreach ($arGetProps as $propCode => $arFilterValues) {
+                                if ($propCode == 'PRICE') {
+                                    $pageH1 .= (' - '.implode(' ', $arFilterValues).' руб. ');
+                                } elseif ($propCode == 'COUNTRY') {
+                                    $arCountries = \Aero\Main\Hlblock\Country::getNameByXmlId($arFilterValues);
+                                    if (!empty($arCountries)) {
+                                        $pageH1 .= (' - '.implode(', ', $arCountries));
+                                    }
+                                    unset($arCountries);
+                                } elseif ($propCode == 'ALCO') {
+                                    if (count($arFilterValues) == 2) {
+                                        $pageH1 .= (' - крепость от '.$arFilterValues[0].' до '.$arFilterValues[1]);
+                                    }
+                                } elseif ($propCode == 'VALUE') {
+                                    $pageH1 .= (' - объемом '.implode(', ', $arFilterValues).' л');
+                                } elseif ($arIblockProp = \CIBlockProperty::GetList([],
+                                    ['IBLOCK_ID' => \IBLOCK_CATALOG, 'CODE' => $propCode])->fetch()) {
+                                    if (!empty($arIblockProp['LINK_IBLOCK_ID'])) {
+                                        $arElements = [];
+                                        $rsElements = \Bitrix\Iblock\ElementTable::getList([
+                                            'filter' => [
+                                                'IBLOCK_ID' => $arIblockProp['LINK_IBLOCK_ID'],
+                                                'CODE' => $arFilterValues,
+                                            ],
+                                            'select' => ['NAME'],
+                                            'limit' => count($arFilterValues),
+                                        ]);
+                                        while ($arElement = $rsElements->fetch()) {
+                                            $arElements[] = $arElement['NAME'];
+                                        }
+                                        if (!empty($arElements)) {
+                                            $pageH1 .= (' - '.mb_strtolower($arIblockProp['NAME']).' '.implode(
+                                                    ', ',
+                                                    $arElements
+                                                ));
+                                        }
+                                        unset($arElements, $rsElements, $arElement);
+                                    } elseif ($arIblockProp['PROPERTY_TYPE'] === 'L') {
+                                        $rsPropValues = \CIBlockPropertyEnum::GetList([],
+                                            [
+                                                'IBLOCK_ID' => \IBLOCK_CATALOG,
+                                                'CODE' => $arIblockProp['CODE'],
+                                                'XML_ID' => $arFilterValues,
+                                            ]);
+                                        $arPropValues = [];
+                                        while ($arPropValue = $rsPropValues->fetch()) {
+                                            $arPropValues[] = $arPropValue['VALUE'];
+                                        }
+                                        if (!empty($arPropValues)) {
+                                            $pageH1 .= (' - '.mb_strtolower($arIblockProp['NAME']).' '.implode(
+                                                    ', ',
+                                                    $arPropValues
+                                                ));
+                                        }
+                                        unset($rsPropValues, $arPropValue, $arPropValues);
+                                    }
+                                }
+                            }
+
+                            $result['ELEMENT_PAGE_TITLE'] = $result['ELEMENT_META_TITLE'] = $result['ELEMENT_META_KEYWORDS'] = $result['ELEMENT_META_DESCRIPTION'] = $pageH1;
+                        }
+                    }
+            }
+            else {
+                $pageH1 = '';
+
+                if ($sectionId) {
+                    $arSection = \Bitrix\Iblock\SectionTable::getRow([
+                        'filter' => ['IBLOCK_ID' => \IBLOCK_CATALOG, 'ID' => $sectionId],
+                        'select' => ['NAME'],
+                    ]);
+                    if ($arSection) {
+                        $pageH1 = $arSection['NAME'];
+                    }
+                }
+
+                $filterProps = array_filter(explode('/', $code));
+                $is_not_filter = true;
+                $arGetProps = [];
+                foreach ($filterProps as $filterProp) {
+                    if($is_not_filter) {
+                        if($filterProp == 'filter') {
+                            $is_not_filter = false;
+                        }
+                        continue;
+                    }
+                    $propName = substr($filterProp, 0, strpos($filterProp, '-'));
+                    if (empty($propName)) {
+                        continue;
+                    }
+                    $propNameUpper = strtoupper($propName);
+                    if (!isset($arGetProps[$propNameUpper])) {
+                        $arGetProps[$propNameUpper] = [];
+                    }
+                    if (!str_contains($filterProp, '-or-')) {
+                        if (str_contains($filterProp, '-from-')) {
+                            if (str_contains($filterProp, '-to-')) {
+                                $fromPos = strpos($filterProp, '-from-') + 6;
+                                $arGetProps[$propNameUpper][] = 'от '.substr(
+                                        $filterProp,
+                                        $fromPos,
+                                        strpos($filterProp, '-to-') - $fromPos
+                                    );
+                                $arGetProps[$propNameUpper][] = 'до '.substr(
+                                        $filterProp,
+                                        strpos($filterProp, '-to-') + 4
+                                    );
+                            } else {
+                                $arGetProps[$propNameUpper][] = 'от '.substr(
+                                        $filterProp,
+                                        strpos($filterProp, '-from-') + 6
+                                    );
+                            }
+                        }
+                        elseif (str_contains($filterProp, '-to-')) {
+                            $arGetProps[$propNameUpper][] = 'до '.substr(
+                                    $filterProp,
+                                    strpos($filterProp, '-to-') + 4
+                                );
+                        }
+                        elseif (str_contains($filterProp, '-is-')) {
+                            $arGetProps[$propNameUpper][] = substr(
+                                $filterProp,
+                                strpos($filterProp, '-is-') + 4
+                            );
+                        }
+                        continue;
+                    }
+
+                    $values = substr($filterProp, strlen($propName) + 4);
+                    if (empty($values)) {
+                        unset($arGetProps[$propNameUpper]);
+                        continue;
+                    }
+                    $values = explode('-or-', $values);
+                    if (empty($values)) {
+                        unset($arGetProps[$propNameUpper]);
+                        continue;
+                    }
+                    $arGetProps[$propNameUpper] = array_merge($arGetProps[$propNameUpper], $values);
+                }
+
+                if (!empty($arGetProps)) {
+                    $result['isset'] = true;
+
+                    $pageH1 = '';
+
+                    if ($sectionId) {
+                        $arSection = \Bitrix\Iblock\SectionTable::getRow([
+                            'filter' => ['IBLOCK_ID' => \IBLOCK_CATALOG, 'ID' => $sectionId],
+                            'select' => ['NAME'],
+                        ]);
+                        if ($arSection) {
+                            $pageH1 = $arSection['NAME'];
+                        }
+                    }
+
+                    if (!empty($pageH1)) {
+                        foreach ($arGetProps as $propCode => $arFilterValues) {
+                            if ($propCode == 'PRICE') {
+                                $pageH1 .= (' - '.implode(' ', $arFilterValues).' руб. ');
+                            } elseif ($propCode == 'COUNTRY') {
+                                $arCountries = \Aero\Main\Hlblock\Country::getNameByXmlId($arFilterValues);
+                                if (!empty($arCountries)) {
+                                    $pageH1 .= (' - '.implode(', ', $arCountries));
+                                }
+                                unset($arCountries);
+                            } elseif ($propCode == 'ALCO') {
+                                if (count($arFilterValues) == 2) {
+                                    $pageH1 .= (' - крепость от '.$arFilterValues[0].' до '.$arFilterValues[1]);
+                                }
+                            } elseif ($propCode == 'VALUE') {
+                                $pageH1 .= (' - объемом '.implode(', ', $arFilterValues).' л');
+                            } elseif ($arIblockProp = \CIBlockProperty::GetList([],
+                                ['IBLOCK_ID' => \IBLOCK_CATALOG, 'CODE' => $propCode])->fetch()) {
+                                if (!empty($arIblockProp['LINK_IBLOCK_ID'])) {
+                                    $arElements = [];
+                                    $rsElements = \Bitrix\Iblock\ElementTable::getList([
+                                        'filter' => [
+                                            'IBLOCK_ID' => $arIblockProp['LINK_IBLOCK_ID'],
+                                            'CODE' => $arFilterValues,
+                                        ],
+                                        'select' => ['NAME'],
+                                        'limit' => count($arFilterValues),
+                                    ]);
+                                    while ($arElement = $rsElements->fetch()) {
+                                        $arElements[] = $arElement['NAME'];
+                                    }
+                                    if (!empty($arElements)) {
+                                        $pageH1 .= (' - '.mb_strtolower($arIblockProp['NAME']).' '.implode(
+                                                ', ',
+                                                $arElements
+                                            ));
+                                    }
+                                    unset($arElements, $rsElements, $arElement);
+                                } elseif ($arIblockProp['PROPERTY_TYPE'] === 'L') {
+                                    $rsPropValues = \CIBlockPropertyEnum::GetList([],
+                                        [
+                                            'IBLOCK_ID' => \IBLOCK_CATALOG,
+                                            'CODE' => $arIblockProp['CODE'],
+                                            'XML_ID' => $arFilterValues,
+                                        ]);
+                                    $arPropValues = [];
+                                    while ($arPropValue = $rsPropValues->fetch()) {
+                                        $arPropValues[] = $arPropValue['VALUE'];
+                                    }
+                                    if (!empty($arPropValues)) {
+                                        $pageH1 .= (' - '.mb_strtolower($arIblockProp['NAME']).' '.implode(
+                                                ', ',
+                                                $arPropValues
+                                            ));
+                                    }
+                                    unset($rsPropValues, $arPropValue, $arPropValues);
+                                }
+                            }
+                        }
+                    }
+                }
+                $result['ELEMENT_PAGE_TITLE'] = $result['ELEMENT_META_TITLE'] = $result['ELEMENT_META_KEYWORDS'] = $result['ELEMENT_META_DESCRIPTION'] = $pageH1;
+            }
+
+            $cache->set($cacheId, $result);
+        }
+
+        $request = Context::getCurrent()->getRequest();
+
+        $addPage = "";
+        if (isset($_GET['page']) && is_numeric($request->getQuery('page'))) {
+            $addPage .= " Страница " . $request->getQuery('page');
+
+            $APPLICATION->AddHeadString(
+                '<link rel="canonical" href="https://' . Context::getCurrent()->getServer()->getServerName() . $APPLICATION->GetCurDir() . '" />',
+                true
+            );
+        }
+
+        if (isset($result['ELEMENT_META_TITLE']) && !empty($result['ELEMENT_META_TITLE'])) {
+            if (!empty($addPage)) {
+                $result['ELEMENT_META_TITLE'] .= " | " . $addPage;
+            }
+        }
+        if (isset($result['ELEMENT_META_DESCRIPTION']) && !empty($result['ELEMENT_META_DESCRIPTION'])) {
+            if (!empty($addPage)) {
+                $result['ELEMENT_META_DESCRIPTION'] .= " | " . $addPage;
+            }
+        }
+        if (isset($result['ELEMENT_PAGE_TITLE']) && !empty($result['ELEMENT_PAGE_TITLE'])) {
+            if (!empty($addPage)) {
+                $result['ELEMENT_PAGE_TITLE'] .= ". " . $addPage;
+            }
+        }
+
+        return $result;
+    }
